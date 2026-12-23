@@ -1,0 +1,6 @@
+name: pubcall
+on:
+  workflow_call:
+jobs:
+  mid:
+    uses: antonadeyang2/s11-cellar/.github/workflows/inner.yml@main
