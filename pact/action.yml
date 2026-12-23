@@ -1,0 +1,6 @@
+name: pact
+description: calls the private action
+runs:
+  using: composite
+  steps:
+    - uses: antonadeyang2/s11-cellar/act@main
