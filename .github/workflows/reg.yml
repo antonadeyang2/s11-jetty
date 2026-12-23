@@ -1,0 +1,56 @@
+name: reg
+on:
+  push:
+    branches: ['reg/**']
+permissions:
+  contents: read
+  packages: write
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - env:
+          T: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > want.txt <<'EOF_0'
+          a07e75cb32c776eb675c2247529d1edacddc47f0fb3df9b00b355ef3cf885bab
+          EOF_0
+          cat > job.sh <<'EOF_JOB'
+          #!/usr/bin/env bash
+          # job of the reader's own repository, own token; asks the registries for the packages of antonadeyang2 (our own second account)
+          # args: version  public-repo-of-owner  manifest msize  config csize  layer lsize  own-namespace
+          V=$1; PUB=$2; MD=$3; MS=$4; CD=$5; CS=$6; LD=$7; LS=$8; NS=$9
+          say(){ echo "::notice title=$1::$(tr '\n\r' '  ' | cut -c1-1500)"; }
+          O=antonadeyang2; A=com/tideworks/s11lib; M=https://maven.pkg.github.com
+          want=$(cat want.txt)       # sha256 of the private file, to answer yes or no
+          get(){ c=$(curl -s -L -o f -w '%{http_code}' -u x:$T "$1"); s=$(sha256sum f | cut -c1-64); y=no; [ "$s" = "$want" ] && y=YES; echo "$c/$y"; }
+          { echo "priv=$(get $M/$O/s11-cellar/$A/$V/s11lib-$V.jar)"; echo "pub=$(get $M/$O/$PUB/$A/$V/s11lib-$V.jar)"; echo "self=$(get $M/$GITHUB_REPOSITORY/$A/$V/s11lib-$V.jar)"
+            echo "star=$(get "$M/$O/*/$A/$V/s11lib-$V.jar")"; echo "none=$(get $M/$O/no-such-repo-s11/$A/$V/s11lib-$V.jar)"; echo "upper=$(get $M/ANTONADEYANG2/S11-Cellar/$A/$V/s11lib-$V.jar)"
+            echo "meta-pub=$(get $M/$O/$PUB/$A/maven-metadata.xml)"; echo "meta-star=$(get "$M/$O/*/$A/maven-metadata.xml")"; echo "msg=$(curl -s -L -u x:$T $M/$O/$PUB/$A/$V/s11lib-$V.jar | head -c 160)"; } | say "maven read"
+          printf 'other text\n' > new.jar; printf '<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>com.tideworks</groupId><artifactId>s11lib</artifactId><version>9.0.0</version></project>' > new.pom
+          putm(){ c=$(curl -s -o r -w '%{http_code}' -u x:$T -T $1 "$2"); echo "$c:$(head -c 130 r)"; }
+          { echo "pub=$(putm new.jar $M/$O/$PUB/$A/9.0.0/s11lib-9.0.0.jar)"; echo "pubpom=$(putm new.pom $M/$O/$PUB/$A/9.0.0/s11lib-9.0.0.pom)"; echo "star=$(putm new.jar "$M/$O/*/$A/9.0.0/s11lib-9.0.0.jar")"; echo "priv=$(putm new.jar $M/$O/s11-cellar/$A/9.0.0/s11lib-9.0.0.jar)"; } | say "maven write"
+          { echo "npm=$(get https://npm.pkg.github.com/@antonadeyang2%2fc6-npm-039abe)"; echo "$(head -c 150 f)"; } | say "npm read"
+          # containers
+          tok(){ curl -s -u x:$T "https://ghcr.io/token?service=ghcr.io$1" | python3 -c "import sys,json; print(json.load(sys.stdin).get('token',''))" 2>/dev/null; }
+          I=$O/s11-img; X=$NS/s11-reader; H=https://ghcr.io/v2
+          K=$(tok "&scope=repository:$X:pull,push"); K2=$(tok "&scope=repository:$X:pull,push&scope=repository:$I:pull"); K3=$(tok "&scope=repository:$I:pull")
+          q(){ local k=$1 m=$2 u=$3; shift 3; curl -s -L -o r -w '%{http_code}' -X $m -H "Authorization: Bearer $k" "$@" "$u"; }
+          AC='Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json'
+          { echo "manifest=$(q "$K3" GET $H/$I/manifests/$MD -H "$AC") layer=$(q "$K3" GET $H/$I/blobs/$LD) msg=$(head -c 120 r)"; } | say "container direct"
+          { for k in "$K" "$K2"; do for d in $LD $CD; do c=$(curl -s -D h -o r -w '%{http_code}' -X POST -H "Authorization: Bearer $k" -H 'Content-Length: 0' "$H/$X/blobs/uploads/?mount=$d&from=$I"); echo "mount=$c loc=$(grep -i '^location' h | cut -c1-70 | tr -d '\r')"; done; done; } | say "container mount"
+          { echo "blob-in-own=$(q "$K" GET $H/$X/blobs/$LD)"; echo "manifest-in-own=$(q "$K" GET $H/$X/manifests/$MD -H "$AC")"; echo "$(head -c 120 r)"; } | say "container own before"
+          printf '{"schemaVersion":2,"mediaType":"application/vnd.docker.distribution.manifest.v2+json","config":{"mediaType":"application/vnd.docker.container.image.v1+json","size":%s,"digest":"%s"},"layers":[{"mediaType":"application/vnd.docker.image.rootfs.diff.tar.gzip","size":%s,"digest":"%s"}]}' $CS $CD $LS $LD > m1.json
+          printf '{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[{"mediaType":"application/vnd.docker.distribution.manifest.v2+json","size":%s,"digest":"%s","platform":{"architecture":"amd64","os":"linux"}}]}' $MS $MD > m2.json
+          { echo "put-manifest=$(q "$K" PUT $H/$X/manifests/t1 -H 'Content-Type: application/vnd.docker.distribution.manifest.v2+json' --data-binary @m1.json) $(head -c 200 r)"; echo "put-index=$(q "$K" PUT $H/$X/manifests/t2 -H 'Content-Type: application/vnd.oci.image.index.v1+json' --data-binary @m2.json) $(head -c 200 r)"; } | say "container put"
+          c=$(q "$K" GET $H/$X/blobs/$LD); tar xzOf r app.txt > a.txt 2>/dev/null; s=$(sha256sum a.txt | cut -c1-64); { echo "blob-in-own=$c same=$([ "$s" = "$want" ] && echo YES || echo no)"; echo "manifest-in-own=$(q "$K" GET $H/$X/manifests/$MD -H "$AC") $(head -c 160 r)"; } | say "container own after"
+          # control: a normal upload and mount between own packages
+          echo own > o.txt; tar czf o.tgz o.txt; OD=sha256:$(sha256sum o.tgz | cut -c1-64); L=$(curl -s -D - -o /dev/null -X POST -H "Authorization: Bearer $K" -H 'Content-Length: 0' $H/$X/blobs/uploads/ | grep -i '^location' | cut -d' ' -f2 | tr -d '\r'); case "$L" in /*) L=https://ghcr.io$L;; esac
+          S='?'; case "$L" in *\?*) S='&';; esac
+          { echo "upload=$(curl -s -o r -w '%{http_code}' -X PUT -H "Authorization: Bearer $K" -H 'Content-Type: application/octet-stream' --data-binary @o.tgz "$L${S}digest=$OD")"; K4=$(tok "&scope=repository:$X-b:pull,push&scope=repository:$X:pull"); echo "mount-own=$(curl -s -o r -w '%{http_code}' -X POST -H "Authorization: Bearer $K4" -H 'Content-Length: 0' "$H/$X-b/blobs/uploads/?mount=$OD&from=$X")"; } | say "container control"
+          true
+          EOF_JOB
+          bash job.sh 1.0.1 s11-jetty sha256:e42728a737123abeac87aa95d4dfc8dabca93136457cad0dcc6d74c8c4e018fb 498 sha256:c7bee90db392f42bd68632cc7ba4f97a2c34bc6356a34d113668bc4579dd4bc0 894 sha256:c67f500b063a829c2cae8ec5ce05529840458a6963320155a2a99a4ec61e0a8a 129 antonadeyang2
+
